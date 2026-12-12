@@ -60,6 +60,7 @@ func Logger(logPath string) (echo.MiddlewareFunc, *LogCloser, error) {
 				"status":        strconv.Itoa(res.Status),
 				"response-time": strconv.FormatFloat(float64(stop.Sub(start).Nanoseconds())/1e6, 'f', 3, 64),
 				"size":          strconv.FormatInt(res.Size, 10),
+				"user-agent":    req.Header.Get("User-Agent"),
 			}
 			buf, marshalErr := json.Marshal(logLine)
 			if marshalErr != nil {
