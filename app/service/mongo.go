@@ -110,13 +110,6 @@ func (m *Mongo) createIndexes() {
 		{Keys: bson.D{{Key: "language", Value: 1}, {Key: "pubDate", Value: -1}, {Key: "clicks", Value: -1}}},
 	}
 
-	// The click collection is queried by time (the analytics page) and by
-	// item ("how often was this one clicked").
-	clickIndexes := []mongo.IndexModel{
-		{Keys: bson.D{{Key: "at", Value: -1}}},
-		{Keys: bson.D{{Key: "itemId", Value: 1}, {Key: "at", Value: -1}}},
-	}
-
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -133,27 +126,12 @@ func (m *Mongo) createIndexes() {
 	}
 
 	// The text index backs $text searches. It is created separately because
-	// MongoDB allows only one text index per collection. It is created before
-	// the click indexes below: search is user facing and must not be held up
-	// by (or lost to) a failure in the analytics indexes.
+	// MongoDB allows only one text index per collection.
+	//
+	// The clickcollection indexes are deliberately not created here: this app
+	// only ever writes click events, and rssfetcher - the only reader (the
+	// analytics page) - owns and creates them.
 	m.ensureTextIndex(ctx)
-
-	// The click collection is queried by time (the analytics page) and by item
-	// ("how often was this one clicked"). It is created last, and its failure is
-	// not fatal to anything that follows, because nothing follows: newsfeedreader
-	// owns these indexes and no other service recreates them.
-	for {
-		_, err := m.clicks().Indexes().CreateMany(ctx, clickIndexes)
-		if err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			log.Println("failed to create click indexes:", err)
-			return
-		case <-ticker.C:
-		}
-	}
 }
 
 // textLanguageOverride points MongoDB at a field that does not exist in our
