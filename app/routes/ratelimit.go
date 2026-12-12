@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strings"
@@ -47,6 +48,18 @@ func limitExceeded(c echo.Context) error {
 		"429 Too Many Requests - the daily request limit for this client is exceeded. It resets tomorrow.")
 }
 
+// countBlocked records that a request from a crawler was turned away, so the
+// analytics can show how many requests each client was refused. Best effort:
+// a failed counter must never change the response.
+func countBlocked(ctx context.Context, mongo *service.Mongo, ua string) {
+	if !isBotUserAgent(ua) {
+		return
+	}
+	if _, err := mongo.CountRequest(ctx, "blockedbot:"+ua); err != nil {
+		_ = err
+	}
+}
+
 // BotLimit returns middleware that spends each client's daily request budget
 // and enforces the operator's block list:
 //
@@ -75,13 +88,14 @@ func BotLimit(mongo *service.Mongo, limit int) echo.MiddlewareFunc {
 
 			ip := c.RealIP()
 			ctx := c.Request().Context()
+			ua := c.Request().UserAgent()
 
 			if mongo.IsBlockedIP(ctx, ip) {
 				log.Printf("ratelimit: 429 blocked ip %s -> %s", ip, path)
+				countBlocked(ctx, mongo, ua)
 				return limitExceeded(c)
 			}
 
-			ua := c.Request().UserAgent()
 			if isBotUserAgent(ua) {
 				n, err := mongo.CountRequest(ctx, "bot:"+ua)
 				if err != nil {
@@ -91,6 +105,7 @@ func BotLimit(mongo *service.Mongo, limit int) echo.MiddlewareFunc {
 				}
 				if n > int64(limit) {
 					log.Printf("ratelimit: 429 bot over budget (%d of %d today) ua=%q ip=%s -> %s", n, limit, ua, ip, path)
+					countBlocked(ctx, mongo, ua)
 					return limitExceeded(c)
 				}
 			}
