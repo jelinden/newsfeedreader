@@ -3,6 +3,7 @@ package routes
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -90,6 +91,18 @@ func Login(render *render.Render, lang string) echo.HandlerFunc {
 	}
 }
 
+// isHTTPURL reports whether raw is an absolute http or https URL. Anything
+// else (a schemeless or protocol-relative "//host", a "javascript:" or
+// "data:" URL, a relative path) is not a destination the redirect should send
+// a visitor to.
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
+}
+
 // Click registers a click on a news item. It is the client side half of the
 // tracking: uutispuro.js sends this beacon for links that do not go through
 // the /go/ redirect (see trackClicks there). The click is stored both as a
@@ -145,7 +158,14 @@ func Go(mongo *service.Mongo) echo.HandlerFunc {
 			return c.NoContent(http.StatusNotFound)
 		}
 		item, err := mongo.ItemByID(id)
-		if err != nil || strings.TrimSpace(item.RssLink) == "" {
+		if err != nil {
+			return c.NoContent(http.StatusNotFound)
+		}
+		// Only follow http(s) article links. The link comes from a publisher
+		// feed, and /go/ must not become an open redirect: a stored
+		// "//evil.example" or "javascript:..." link would otherwise be handed
+		// straight back as the Location of a redirect on this site.
+		if !isHTTPURL(item.RssLink) {
 			return c.NoContent(http.StatusNotFound)
 		}
 

@@ -40,10 +40,10 @@ const (
 	// Referer header can be arbitrarily long; the analytics page only ever
 	// shows the beginning of them, and no single click should be able to
 	// bloat the collection.
-	maxUserAgentLen  = 200
-	maxReferrerLen   = 300
-	maxPageLen       = 200
-	maxIPLen         = 45
+	maxUserAgentLen = 200
+	maxReferrerLen  = 300
+	maxPageLen      = 200
+	maxIPLen        = 45
 )
 
 type Mongo struct {
@@ -129,6 +129,17 @@ func (m *Mongo) createIndexes() {
 		case <-ticker.C:
 		}
 	}
+
+	// The text index backs $text searches. It is created separately because
+	// MongoDB allows only one text index per collection. It is created before
+	// the click indexes below: search is user facing and must not be held up
+	// by (or lost to) a failure in the analytics indexes.
+	m.ensureTextIndex(ctx)
+
+	// The click collection is queried by time (the analytics page) and by item
+	// ("how often was this one clicked"). It is created last, and its failure is
+	// not fatal to anything that follows, because nothing follows: newsfeedreader
+	// owns these indexes and no other service recreates them.
 	for {
 		_, err := m.clicks().Indexes().CreateMany(ctx, clickIndexes)
 		if err == nil {
@@ -141,10 +152,6 @@ func (m *Mongo) createIndexes() {
 		case <-ticker.C:
 		}
 	}
-
-	// The text index backs $text searches. It is created separately because
-	// MongoDB allows only one text index per collection.
-	m.ensureTextIndex(ctx)
 }
 
 // textLanguageOverride points MongoDB at a field that does not exist in our
@@ -438,8 +445,7 @@ func (m *Mongo) RecordClick(item domain.RSS, meta ClickMeta) error {
 	}
 	if _, err := m.collection().UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: item.Id}},
-		M{"$inc": M{"clicks": 1}});
-		err != nil {
+		M{"$inc": M{"clicks": 1}}); err != nil {
 		return fmt.Errorf("click update failed for %q: %w", item.Id.Hex(), err)
 	}
 	return nil
