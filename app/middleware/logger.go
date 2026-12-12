@@ -38,9 +38,11 @@ func Logger(logPath string) (echo.MiddlewareFunc, *LogCloser, error) {
 		closer.logger = log.Default()
 	}
 
-	// c.RealIP() is used instead of reading X-Real-IP / X-Forwarded-For
-	// directly: client-supplied headers must never be trusted verbatim.
-	// Configure echo.IPExtractor if running behind a reverse proxy.
+	// c.RealIP() is used rather than reading forwarding headers directly:
+	// client-supplied headers must never be trusted verbatim. The app
+	// installs routes.TrustedClientIP as the echo IPExtractor, which resolves
+	// the real client behind a reverse proxy, so RealIP() here already reports
+	// the visitor's address rather than the proxy's.
 	middleware := func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			start := time.Now()

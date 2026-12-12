@@ -100,6 +100,11 @@ func setupMiddleware(e *echo.Echo) (*middleware.LogCloser, error) {
 }
 
 func setupRoutes(e *echo.Echo, app *Application) {
+	// Resolve the real client address - trusting forwarding headers only when
+	// they come from a local proxy - so the access log and the click
+	// recording report the visitor rather than the proxy.
+	e.IPExtractor = routes.TrustedClientIP
+
 	// Spend each client's daily request budget and enforce the block list
 	// before any route runs; static assets and the websocket are skipped
 	// inside the middleware.

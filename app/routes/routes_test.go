@@ -2,6 +2,7 @@ package routes
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -78,5 +79,38 @@ func TestFirstForwardedFor(t *testing.T) {
 		if got := firstForwardedFor(in); got != want {
 			t.Errorf("firstForwardedFor(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTrustedClientIP(t *testing.T) {
+	// Behind a private proxy the forwarding header is believed.
+	r := httptest.NewRequest(http.MethodGet, "/fi", nil)
+	r.RemoteAddr = "192.168.0.1:43210"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := TrustedClientIP(r); got != "203.0.113.7" {
+		t.Errorf("proxy path = %q, want the forwarded client", got)
+	}
+
+	// Direct from the open internet the header is ignored (spoofable).
+	r = httptest.NewRequest(http.MethodGet, "/fi", nil)
+	r.RemoteAddr = "203.0.113.99:43210"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if got := TrustedClientIP(r); got != "203.0.113.99" {
+		t.Errorf("direct path = %q, want the peer, not the forged header", got)
+	}
+
+	// X-Real-IP is used when X-Forwarded-For is absent.
+	r = httptest.NewRequest(http.MethodGet, "/fi", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("X-Real-IP", "198.51.100.4")
+	if got := TrustedClientIP(r); got != "198.51.100.4" {
+		t.Errorf("real-ip path = %q, want the header value", got)
+	}
+
+	// Private peer with no headers: the peer itself.
+	r = httptest.NewRequest(http.MethodGet, "/fi", nil)
+	r.RemoteAddr = "192.168.0.1:43210"
+	if got := TrustedClientIP(r); got != "192.168.0.1" {
+		t.Errorf("no-header path = %q, want the peer", got)
 	}
 }

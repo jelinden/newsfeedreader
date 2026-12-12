@@ -73,7 +73,7 @@ func BotLimit(mongo *service.Mongo, limit int) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			ip := clientIP(c)
+			ip := c.RealIP()
 			ctx := c.Request().Context()
 
 			if mongo.IsBlockedIP(ctx, ip) {

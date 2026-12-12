@@ -2,7 +2,6 @@ package routes
 
 import (
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -104,37 +103,6 @@ func isHTTPURL(raw string) bool {
 	return u.Scheme == "http" || u.Scheme == "https"
 }
 
-// clientIP resolves the visitor address. Behind a reverse proxy the direct
-// peer is the proxy, so every click would otherwise be recorded as the proxy's
-// address; the real client is the one the proxy recorded in X-Forwarded-For.
-// That header is only trusted when the peer is a private or loopback address -
-// a proxy on the same host or LAN - and ignored when the request arrives from
-// the open internet, where a client could forge it.
-func clientIP(c echo.Context) string {
-	peer := c.RealIP()
-	if ip := net.ParseIP(peer); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
-		headers := c.Request().Header
-		for _, header := range []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"} {
-			if forwarded := firstForwardedFor(headers.Get(header)); forwarded != "" {
-				return forwarded
-			}
-		}
-	}
-	return peer
-}
-
-// firstForwardedFor returns the first usable address of an X-Forwarded-For
-// chain, or "" when the header is missing or carries no parsable address.
-func firstForwardedFor(header string) string {
-	for _, part := range strings.Split(header, ",") {
-		part = strings.TrimSpace(part)
-		if part != "" && net.ParseIP(part) != nil {
-			return part
-		}
-	}
-	return ""
-}
-
 // Click registers a click on a news item. It is the client side half of the
 // tracking: uutispuro.js sends this beacon for links that do not go through
 // the /go/ redirect (see trackClicks there). The click is stored both as a
@@ -161,7 +129,7 @@ func Click(mongo *service.Mongo) echo.HandlerFunc {
 			Page:      c.QueryParam("page"),
 			Referrer:  c.QueryParam("ref"),
 			UserAgent: c.Request().UserAgent(),
-			IP:        clientIP(c),
+			IP:        c.RealIP(),
 		}
 		if meta.Referrer == "" {
 			meta.Referrer = c.Request().Header.Get("Referer")
@@ -205,7 +173,7 @@ func Go(mongo *service.Mongo) echo.HandlerFunc {
 			Via:       domain.ViaServer,
 			Referrer:  c.Request().Header.Get("Referer"),
 			UserAgent: c.Request().UserAgent(),
-			IP:        clientIP(c),
+			IP:        c.RealIP(),
 		}
 		if err := mongo.RecordClick(item, meta); err != nil {
 			// The visitor gets the article either way; a click that cannot be
