@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"log"
 	"net/http"
 	"strings"
 
@@ -76,6 +77,7 @@ func BotLimit(mongo *service.Mongo, limit int) echo.MiddlewareFunc {
 			ctx := c.Request().Context()
 
 			if mongo.IsBlockedIP(ctx, ip) {
+				log.Printf("ratelimit: 429 blocked ip %s -> %s", ip, path)
 				return limitExceeded(c)
 			}
 
@@ -88,6 +90,7 @@ func BotLimit(mongo *service.Mongo, limit int) echo.MiddlewareFunc {
 					return next(c)
 				}
 				if n > int64(limit) {
+					log.Printf("ratelimit: 429 bot over budget (%d of %d today) ua=%q ip=%s -> %s", n, limit, ua, ip, path)
 					return limitExceeded(c)
 				}
 			}
