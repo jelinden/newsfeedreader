@@ -100,6 +100,11 @@ func setupMiddleware(e *echo.Echo) (*middleware.LogCloser, error) {
 }
 
 func setupRoutes(e *echo.Echo, app *Application) {
+	// Spend each client's daily request budget and enforce the block list
+	// before any route runs; static assets and the websocket are skipped
+	// inside the middleware.
+	e.Use(routes.BotLimit(app.Mongo, botRequestLimit()))
+
 	// NOTE: the group prefix must be "" rather than "/": echo concatenates the
 	// prefix with the route path, so "/" + "/fi" would register "//fi".
 	paths := e.Group("")
@@ -154,6 +159,17 @@ func setupRoutes(e *echo.Echo, app *Application) {
 
 	wss := e.Group("/ws", rateLimiter(1, 10))
 	wss.GET("/:channel", ws(app.Tick))
+}
+
+// botRequestLimit is how many reads a single crawler may make per UTC day
+// before it is answered with the limit page. Override with NEWS_BOT_REQUEST_LIMIT.
+func botRequestLimit() int {
+	if v := os.Getenv("NEWS_BOT_REQUEST_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 5
 }
 
 // rateLimiter limits requests per IP using a token bucket. rate is the

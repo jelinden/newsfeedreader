@@ -29,6 +29,15 @@ const (
 	// for the "most read" lists; this collection is the detail behind it.
 	clickCollection = "clickcollection"
 
+	// requestCountCollection holds daily per-key request counters, keyed as
+	// "ip:<addr>" (for the top-IP table) or "bot:<user agent>" (for the daily
+	// bot budget). Counters are per UTC day, so a bot's budget resets each day.
+	requestCountCollection = "requestcountcollection"
+
+	// blockedIPCollection lists IPs the operator has blocked from the site; a
+	// blocked IP gets the same "limit exceeded" page an over-budget bot does.
+	blockedIPCollection = "blockedipcollection"
+
 	// clickTimeout bounds the writes of one click. A click is a navigation:
 	// it must not hang on a slow database, and a click that cannot be stored
 	// must not break the redirect either, so the budget is short and the
@@ -95,6 +104,11 @@ func (m *Mongo) collection() *mongo.Collection {
 
 func (m *Mongo) clicks() *mongo.Collection {
 	return m.Client.Database(dbName).Collection(clickCollection)
+}
+
+// col returns an arbitrary collection in the news database.
+func (m *Mongo) col(name string) *mongo.Collection {
+	return m.Client.Database(dbName).Collection(name)
 }
 
 // createIndexes creates the query indexes, retrying for a bounded period so a
@@ -371,6 +385,42 @@ func (m *Mongo) query(query map[string]interface{}, page int, count int) []domai
 		return []domain.RSS{}
 	}
 	return result
+}
+
+// CountRequest increments and returns the daily counter for key, e.g.
+// "ip:203.0.113.7" or "bot:Bytespider/1.0". Counters live one UTC day at a
+// time, so a bot's budget (and the top-IP table's view of today) resets with
+// the day. Returns the count after the increment.
+func (m *Mongo) CountRequest(ctx context.Context, key string) (int64, error) {
+	day := time.Now().UTC().Format("2006-01-02")
+
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	defer cancel()
+
+	var doc struct {
+		Count int64 `bson:"count"`
+	}
+	err := m.col(requestCountCollection).FindOneAndUpdate(ctx,
+		bson.M{"key": key, "day": day},
+		bson.M{"$inc": bson.M{"count": 1}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&doc)
+	if err != nil {
+		return 0, fmt.Errorf("counting request %q: %w", key, err)
+	}
+	return doc.Count, nil
+}
+
+// IsBlockedIP reports whether the operator has blocked this address.
+func (m *Mongo) IsBlockedIP(ctx context.Context, ip string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	defer cancel()
+
+	n, err := m.col(blockedIPCollection).CountDocuments(ctx, bson.M{"ip": ip}, options.Count().SetLimit(1))
+	if err != nil {
+		log.Println("blocked ip check failed:", err)
+		return false
+	}
+	return n > 0
 }
 
 // IsValidID reports whether id can be used as a mongo ObjectID.
