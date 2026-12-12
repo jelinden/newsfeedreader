@@ -54,6 +54,15 @@ console.log('[ServiceWorker] Claiming clients for current page');
 });
 
 self.addEventListener('fetch', function(evt) {
+  // Click tracking must never be intercepted: /go/<id> records a click and
+  // redirects, and /api/click/<id> records a beacon - both write to the
+  // database, so a service worker re-fetching either (the update() below
+  // would) would count the same click twice. Non-GET requests are never
+  // cached anyway, so they pass through untouched.
+  var path = new URL(evt.request.url).pathname;
+  if (evt.request.method !== 'GET' || path.indexOf('/go/') === 0 || path.indexOf('/api/') === 0) {
+    return;
+  }
   console.log('The service worker is serving the asset: '+ evt.request.url);
   evt.respondWith(fromServer(evt.request).catch(fromCache(evt.request)));
   evt.waitUntil(update(evt.request));

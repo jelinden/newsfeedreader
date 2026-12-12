@@ -47,9 +47,13 @@
 		var a = document.createElement("a");
 		a.className = "itemClick";
 		a.id = item.id;
-		a.href = item.rssLink;
+		// Title links go through the backend, which records the click and
+		// redirects to the article (see /go/:id in newsfeedreader.go). noopener
+		// without noreferrer: the referrer is what tells the server which page
+		// the click happened on.
+		a.href = "/go/" + encodeURIComponent(item.id);
 		a.target = "_blank";
-		a.rel = "noopener noreferrer";
+		a.rel = "noopener";
 		a.textContent = item.rssTitle;
 		link.appendChild(a);
 
@@ -128,8 +132,20 @@
 
 	// Click beacons. navigator.sendBeacon survives the tab being closed before
 	// the request finishes, which a plain XHR did not.
-	function saveClick(id) {
-		var url = "/api/click/" + encodeURIComponent(id);
+	//
+	// Title links point at /go/<id>, which records the click in the backend
+	// itself and then redirects, so those must not send a beacon as well -
+	// that would count every click twice. The beacon is the client side half
+	// of the tracking, for links that still go straight to the article (an
+	// old cached page, or an item injected before the link format changed);
+	// the server side half is the /go/ redirect.
+	function saveClick(link) {
+		if (link.pathname && link.pathname.indexOf("/go/") === 0) {
+			return;
+		}
+		var url = "/api/click/" + encodeURIComponent(link.id) +
+			"?page=" + encodeURIComponent(location.pathname) +
+			"&ref=" + encodeURIComponent(document.referrer);
 		if (!navigator.sendBeacon || !navigator.sendBeacon(url)) {
 			var img = new Image();
 			img.src = url;
@@ -140,7 +156,7 @@
 		var items = document.getElementsByClassName("itemClick");
 		for (var i = 0; i < items.length; i++) {
 			items[i].addEventListener("click", function () {
-				saveClick(this.id);
+				saveClick(this);
 			});
 		}
 	}

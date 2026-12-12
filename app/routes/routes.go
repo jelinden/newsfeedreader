@@ -1,11 +1,13 @@
 package routes
 
 import (
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/jelinden/newsfeedreader/app/domain"
 	"github.com/jelinden/newsfeedreader/app/render"
 	"github.com/jelinden/newsfeedreader/app/service"
 	"github.com/jelinden/newsfeedreader/app/util"
@@ -88,16 +90,78 @@ func Login(render *render.Render, lang string) echo.HandlerFunc {
 	}
 }
 
-// Click registers a click on a news item.
+// Click registers a click on a news item. It is the client side half of the
+// tracking: uutispuro.js sends this beacon for links that do not go through
+// the /go/ redirect (see trackClicks there). The click is stored both as a
+// counter increment on the item and as a detail document in the click
+// collection, which the analytics page in rssfetcher reads.
 func Click(mongo *service.Mongo) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		id := c.Param("id")
 		if !service.IsValidID(id) {
 			return c.NoContent(http.StatusBadRequest)
 		}
-		if err := mongo.SaveClick(id); err != nil {
-			return c.NoContent(http.StatusInternalServerError)
+		item, err := mongo.ItemByID(id)
+		if err != nil {
+			// Without the item there is no snapshot to store, but the counter
+			// is still worth moving.
+			if saveErr := mongo.SaveClick(id); saveErr != nil {
+				log.Println("click save failed:", saveErr)
+				return c.NoContent(http.StatusInternalServerError)
+			}
+			return c.NoContent(http.StatusOK)
+		}
+		meta := service.ClickMeta{
+			Via:       domain.ViaClient,
+			Page:      c.QueryParam("page"),
+			Referrer:  c.QueryParam("ref"),
+			UserAgent: c.Request().UserAgent(),
+			IP:        c.RealIP(),
+		}
+		if meta.Referrer == "" {
+			meta.Referrer = c.Request().Header.Get("Referer")
+		}
+		if err := mongo.RecordClick(item, meta); err != nil {
+			// The beacon answers nothing the page reads; a click that cannot
+			// be stored is logged, not reported to the visitor.
+			log.Println("click recording failed:", err)
 		}
 		return c.NoContent(http.StatusOK)
+	}
+}
+
+// Go records a click on a news item on the server side and then sends the
+// visitor on to the article. Every title link inside uutispuro points here,
+// so every click passes through the backend - no JavaScript, no beacon, no
+// way for an ad blocker to skip it - and is stored as a detail document
+// before the redirect happens.
+//
+// The redirect is deliberately not cached (no-store): a cached 302 would
+// skip this handler on the next click and lose the click.
+func Go(mongo *service.Mongo) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		id := c.Param("id")
+		if !service.IsValidID(id) {
+			return c.NoContent(http.StatusNotFound)
+		}
+		item, err := mongo.ItemByID(id)
+		if err != nil || strings.TrimSpace(item.RssLink) == "" {
+			return c.NoContent(http.StatusNotFound)
+		}
+
+		meta := service.ClickMeta{
+			Via:       domain.ViaServer,
+			Referrer:  c.Request().Header.Get("Referer"),
+			UserAgent: c.Request().UserAgent(),
+			IP:        c.RealIP(),
+		}
+		if err := mongo.RecordClick(item, meta); err != nil {
+			// The visitor gets the article either way; a click that cannot be
+			// stored is logged, not turned into an error page.
+			log.Println("click recording failed:", err)
+		}
+
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return c.Redirect(http.StatusFound, item.RssLink)
 	}
 }

@@ -47,7 +47,7 @@
 										{{ if eq .Category.CategoryName "Naisetjamuoti"}}Naiset ja muoti{{ else }}{{ .Category.CategoryName }}{{ end }}</a>
 								</div>
 								<div class="link">
-									<a class="itemClick" target="_blank" id="{{ .Id.Hex }}" href="{{ .RssLink }}" hreflang="fi">{{ .RssTitle }}</a>
+									<a class="itemClick" target="_blank" id="{{ .Id.Hex }}" href="/go/{{ .Id.Hex }}" hreflang="fi">{{ .RssTitle }}</a>
 								</div>
 							</div>
 							{{end}}

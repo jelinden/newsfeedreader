@@ -135,6 +135,13 @@ func setupRoutes(e *echo.Echo, app *Application) {
 	api.POST("/click/:id", routes.Click(app.Mongo))
 	api.GET("/news", routes.News(app.Mongo))
 
+	// The server side click tracking: every title link points here, the click
+	// is recorded, and the visitor is redirected to the article. It writes to
+	// the database on every hit, so it is rate limited too - more generously
+	// than the api group, because a reader clicking through a page of titles
+	// is exactly the traffic this exists for.
+	paths.GET("/go/:id", routes.Go(app.Mongo), rateLimiter(10, 100))
+
 	paths.GET("/public/:filePath/:fileName", static)
 	paths.File("/favicon.ico", "public/img/favicon.ico")
 	paths.File("/sitemap.xml", "public/sitemap.xml")

@@ -42,7 +42,7 @@
 						  	 -->
 								<div class="category"><a href="/en/category/{{ toLower .Category.CategoryName }}/0">{{ .Category.CategoryEnName }}</a></div>
 								<div class="link">
-									<a class="itemClick" target="_blank" id="{{ .Id.Hex }}" href="{{ .RssLink }}">{{ .RssTitle }}</a>
+									<a class="itemClick" target="_blank" id="{{ .Id.Hex }}" href="/go/{{ .Id.Hex }}">{{ .RssTitle }}</a>
 								</div>
 							</div>
 							{{end}}

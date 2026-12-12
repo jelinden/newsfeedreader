@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jelinden/newsfeedreader/app/domain"
 	"github.com/jelinden/newsfeedreader/app/util"
@@ -23,6 +24,26 @@ const (
 	dbName       = "news"
 	collection   = "newscollection"
 	fetchTimeout = 5 * time.Second
+
+	// clickCollection holds one document per recorded click (see
+	// domain.ClickEvent). The counter on the news item stays the fast path
+	// for the "most read" lists; this collection is the detail behind it.
+	clickCollection = "clickcollection"
+
+	// clickTimeout bounds the writes of one click. A click is a navigation:
+	// it must not hang on a slow database, and a click that cannot be stored
+	// must not break the redirect either, so the budget is short and the
+	// caller treats a failure as best effort.
+	clickTimeout = 3 * time.Second
+
+	// Bounds on the free text fields of a click event. A User-Agent or
+	// Referer header can be arbitrarily long; the analytics page only ever
+	// shows the beginning of them, and no single click should be able to
+	// bloat the collection.
+	maxUserAgentLen  = 200
+	maxReferrerLen   = 300
+	maxPageLen       = 200
+	maxIPLen         = 45
 )
 
 type Mongo struct {
@@ -70,6 +91,10 @@ func (m *Mongo) collection() *mongo.Collection {
 	return m.Client.Database(dbName).Collection(collection)
 }
 
+func (m *Mongo) clicks() *mongo.Collection {
+	return m.Client.Database(dbName).Collection(clickCollection)
+}
+
 // createIndexes creates the query indexes, retrying for a bounded period so a
 // slow-to-start database does not leave the deployment without indexes.
 func (m *Mongo) createIndexes() {
@@ -83,6 +108,13 @@ func (m *Mongo) createIndexes() {
 		{Keys: bson.D{{Key: "language", Value: 1}, {Key: "pubDate", Value: -1}, {Key: "clicks", Value: -1}}},
 	}
 
+	// The click collection is queried by time (the analytics page) and by
+	// item ("how often was this one clicked").
+	clickIndexes := []mongo.IndexModel{
+		{Keys: bson.D{{Key: "at", Value: -1}}},
+		{Keys: bson.D{{Key: "itemId", Value: 1}, {Key: "at", Value: -1}}},
+	}
+
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -93,6 +125,18 @@ func (m *Mongo) createIndexes() {
 		select {
 		case <-ctx.Done():
 			log.Println("failed to create indexes:", err)
+			return
+		case <-ticker.C:
+		}
+	}
+	for {
+		_, err := m.clicks().Indexes().CreateMany(ctx, clickIndexes)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			log.Println("failed to create click indexes:", err)
 			return
 		case <-ticker.C:
 		}
@@ -328,7 +372,83 @@ func IsValidID(id string) bool {
 	return err == nil
 }
 
-// SaveClick increments the click counter of a news item.
+// ItemByID loads one news item by its hex object id. It is used by the click
+// endpoints, which know the id of the clicked title but need its link (and a
+// snapshot of its fields) to record the click.
+func (m *Mongo) ItemByID(id string) (domain.RSS, error) {
+	itemId, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return domain.RSS{}, fmt.Errorf("invalid object id %q: %w", id, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	defer cancel()
+
+	var item domain.RSS
+	if err := m.collection().FindOne(ctx, bson.M{"_id": itemId}).Decode(&item); err != nil {
+		return domain.RSS{}, fmt.Errorf("loading news item %q: %w", id, err)
+	}
+	return item, nil
+}
+
+// ClickMeta is the request information stored alongside a click event.
+type ClickMeta struct {
+	// Via is domain.ViaServer (the /go/ redirect) or domain.ViaClient (the
+	// beacon in uutispuro.js).
+	Via string
+	// Page is the uutispuro page the click happened on; the beacon sends it
+	// as a query parameter because the server cannot otherwise tell which of
+	// the site's pages the visitor was on.
+	Page string
+	// Referrer falls back to the Referer header when the client sent none.
+	Referrer string
+	// UserAgent and IP come from the request itself.
+	UserAgent string
+	IP        string
+}
+
+// RecordClick stores one click: a detail document in the click collection and
+// an increment of the counter on the news item. The two writes are separate
+// (a transaction would need a replica set) and both are best effort - the
+// callers redirect or answer regardless, so a lost click is better than a
+// broken navigation.
+func (m *Mongo) RecordClick(item domain.RSS, meta ClickMeta) error {
+	ctx, cancel := context.WithTimeout(context.Background(), clickTimeout)
+	defer cancel()
+
+	event := domain.ClickEvent{
+		ID:     primitive.NewObjectID(),
+		ItemID: item.Id,
+		Title:  item.RssTitle,
+		Link:   item.RssLink,
+		Source: item.RssSource,
+		// Language and category describe where the title sat on the site.
+		Language:  item.Language,
+		Category:  item.Category.CategoryName,
+		At:        time.Now().UTC(),
+		Via:       meta.Via,
+		Page:      truncate(meta.Page, maxPageLen),
+		Referrer:  truncate(meta.Referrer, maxReferrerLen),
+		UserAgent: truncate(meta.UserAgent, maxUserAgentLen),
+		IP:        truncate(meta.IP, maxIPLen),
+	}
+
+	if _, err := m.clicks().InsertOne(ctx, event); err != nil {
+		return fmt.Errorf("click event insert for %s: %w", item.Id.Hex(), err)
+	}
+	if _, err := m.collection().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: item.Id}},
+		M{"$inc": M{"clicks": 1}});
+		err != nil {
+		return fmt.Errorf("click update failed for %q: %w", item.Id.Hex(), err)
+	}
+	return nil
+}
+
+// SaveClick increments the click counter of a news item. It is the fallback
+// for a click whose item could not be loaded: the counter is what the site
+// shows, so it is still worth moving even when no event document can be
+// written.
 func (m *Mongo) SaveClick(id string) error {
 	itemId, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
@@ -345,4 +465,17 @@ func (m *Mongo) SaveClick(id string) error {
 		return fmt.Errorf("click update failed for %q: %w", id, err)
 	}
 	return nil
+}
+
+// truncate cuts s to at most max bytes without splitting a UTF-8 rune, so the
+// stored headers stay readable.
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
