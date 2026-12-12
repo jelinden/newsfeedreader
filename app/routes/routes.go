@@ -113,8 +113,11 @@ func isHTTPURL(raw string) bool {
 func clientIP(c echo.Context) string {
 	peer := c.RealIP()
 	if ip := net.ParseIP(peer); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
-		if forwarded := firstForwardedFor(c.Request().Header.Get("X-Forwarded-For")); forwarded != "" {
-			return forwarded
+		headers := c.Request().Header
+		for _, header := range []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"} {
+			if forwarded := firstForwardedFor(headers.Get(header)); forwarded != "" {
+				return forwarded
+			}
 		}
 	}
 	return peer
