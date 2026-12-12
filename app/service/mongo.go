@@ -403,7 +403,13 @@ func (m *Mongo) CountRequest(ctx context.Context, key string) (int64, error) {
 	err := m.col(requestCountCollection).FindOneAndUpdate(ctx,
 		bson.M{"key": key, "day": day},
 		bson.M{"$inc": bson.M{"count": 1}},
-		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&doc)
+		// Upsert is required: without it FindOneAndUpdate finds no document on
+		// the first call for a key, returns ErrNoDocuments and never creates
+		// one - so the counter never advances and every caller sees an error
+		// (which the rate limiter treats as "serve", i.e. no limit at all).
+		options.FindOneAndUpdate().
+			SetReturnDocument(options.After).
+			SetUpsert(true)).Decode(&doc)
 	if err != nil {
 		return 0, fmt.Errorf("counting request %q: %w", key, err)
 	}

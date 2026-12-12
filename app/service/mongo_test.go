@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -8,6 +10,8 @@ import (
 
 	"github.com/jelinden/newsfeedreader/app/domain"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func newTestMongo(ttl time.Duration) *Mongo {
@@ -145,5 +149,47 @@ func TestIndexKeyIsText(t *testing.T) {
 				t.Errorf("indexKeyIsText(%v) = %v, want %v", tc.key, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestCountRequestIncrementsAndUpserts guards the counter the rate limiter
+// depends on. FindOneAndUpdate without an upsert returns ErrNoDocuments on the
+// first call for a key and never creates the document, which made every count
+// fail and left the limiter failing open (no bot was ever limited).
+func TestCountRequestIncrementsAndUpserts(t *testing.T) {
+	uri := os.Getenv("MONGO_URL")
+	if uri == "" {
+		uri = "mongodb://127.0.0.1:27017"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Skipf("no reachable mongod at %s: %v", uri, err)
+	}
+	if err := client.Ping(ctx, nil); err != nil {
+		_ = client.Disconnect(ctx)
+		t.Skipf("no reachable mongod at %s: %v", uri, err)
+	}
+	defer client.Disconnect(ctx)
+
+	m := &Mongo{Client: client}
+	key := "test:" + bson.NewObjectID().Hex()
+	defer m.col(requestCountCollection).DeleteOne(ctx, bson.M{"key": key})
+
+	first, err := m.CountRequest(ctx, key)
+	if err != nil {
+		t.Fatalf("first CountRequest: %v", err)
+	}
+	if first != 1 {
+		t.Errorf("first count = %d, want 1 (the document must be upserted, not error)", first)
+	}
+	second, err := m.CountRequest(ctx, key)
+	if err != nil {
+		t.Fatalf("second CountRequest: %v", err)
+	}
+	if second != 2 {
+		t.Errorf("second count = %d, want 2", second)
 	}
 }
