@@ -3,7 +3,7 @@ package domain
 import (
 	"time"
 
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // How a click reached the backend. The two paths answer the same question
@@ -26,8 +26,8 @@ const (
 // known about it, so the analytics page in rssfetcher can answer more than
 // "how often".
 type ClickEvent struct {
-	ID     primitive.ObjectID `json:"id" bson:"_id"`
-	ItemID primitive.ObjectID `json:"itemId" bson:"itemId"`
+	ID     bson.ObjectID `json:"id" bson:"_id"`
+	ItemID bson.ObjectID `json:"itemId" bson:"itemId"`
 
 	// A snapshot of the item as it was when it was clicked. The item document
 	// can be re-fetched and edited; the click still belongs to the title the

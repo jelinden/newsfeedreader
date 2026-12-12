@@ -11,10 +11,9 @@ import (
 
 	"github.com/jelinden/newsfeedreader/app/domain"
 	"github.com/jelinden/newsfeedreader/app/util"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 type M map[string]interface{}
@@ -61,7 +60,10 @@ func NewMongo(mongoAddress string) (*Mongo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoAddress))
+	// v2's Connect is lazy: it validates the options and returns, and the
+	// first real contact with the server is the ping below. There is no ctx
+	// parameter to bound any connection attempt (that was a v1 thing).
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoAddress))
 	if err != nil {
 		return nil, fmt.Errorf("mongo connect: %w", err)
 	}
@@ -162,6 +164,27 @@ const textLanguageOverride = "mongoTextLanguage"
 
 const textIndexName = "news_text"
 
+// indexKeyIsText reports whether an index's key specification is a text index:
+// MongoDB marks one with a "_fts" field. The key document arrives as a bson.D
+// when the driver decodes it - the v2 driver decodes embedded documents into
+// ordered element lists, where the v1 driver produced maps - so both shapes are
+// checked, and the detection does not depend on which one it happens to be.
+func indexKeyIsText(key any) bool {
+	switch k := key.(type) {
+	case bson.D:
+		for _, elem := range k {
+			if elem.Key == "_fts" {
+				return true
+			}
+		}
+	case bson.M:
+		if _, ok := k["_fts"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureTextIndex creates the text index only when the collection has none.
 // An existing text index is never dropped or replaced: production has
 // rssTitle_text_rssDesc_text serving live traffic, and rebuilding a text index
@@ -194,8 +217,7 @@ func (m *Mongo) ensureTextIndex(ctx context.Context) {
 
 	replace := os.Getenv("NEWS_REPLACE_TEXT_INDEX") == "true"
 	for _, spec := range specs {
-		key, _ := spec["key"].(bson.M)
-		if _, isText := key["_fts"]; !isText {
+		if !indexKeyIsText(spec["key"]) {
 			continue
 		}
 		name, _ := spec["name"].(string)
@@ -206,7 +228,7 @@ func (m *Mongo) ensureTextIndex(ctx context.Context) {
 			log.Printf("keeping existing text index %q; set NEWS_REPLACE_TEXT_INDEX=true to rebuild it", name)
 			return
 		}
-		if _, err := m.collection().Indexes().DropOne(ctx, name); err != nil {
+		if err := m.collection().Indexes().DropOne(ctx, name); err != nil {
 			log.Println("failed to drop text index", name, ":", err)
 			return
 		}
@@ -375,7 +397,7 @@ func (m *Mongo) query(query map[string]interface{}, page int, count int) []domai
 
 // IsValidID reports whether id can be used as a mongo ObjectID.
 func IsValidID(id string) bool {
-	_, err := primitive.ObjectIDFromHex(id)
+	_, err := bson.ObjectIDFromHex(id)
 	return err == nil
 }
 
@@ -383,7 +405,7 @@ func IsValidID(id string) bool {
 // endpoints, which know the id of the clicked title but need its link (and a
 // snapshot of its fields) to record the click.
 func (m *Mongo) ItemByID(id string) (domain.RSS, error) {
-	itemId, err := primitive.ObjectIDFromHex(id)
+	itemId, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return domain.RSS{}, fmt.Errorf("invalid object id %q: %w", id, err)
 	}
@@ -424,7 +446,7 @@ func (m *Mongo) RecordClick(item domain.RSS, meta ClickMeta) error {
 	defer cancel()
 
 	event := domain.ClickEvent{
-		ID:     primitive.NewObjectID(),
+		ID:     bson.NewObjectID(),
 		ItemID: item.Id,
 		Title:  item.RssTitle,
 		Link:   item.RssLink,
@@ -456,7 +478,7 @@ func (m *Mongo) RecordClick(item domain.RSS, meta ClickMeta) error {
 // shows, so it is still worth moving even when no event document can be
 // written.
 func (m *Mongo) SaveClick(id string) error {
-	itemId, err := primitive.ObjectIDFromHex(id)
+	itemId, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return fmt.Errorf("invalid object id %q: %w", id, err)
 	}

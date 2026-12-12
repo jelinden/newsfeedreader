@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jelinden/newsfeedreader/app/domain"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func newTestMongo(ttl time.Duration) *Mongo {
@@ -115,5 +116,34 @@ func TestSaveClickRejectsInvalidID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid object id") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// TestIndexKeyIsText pins the text-index detection against both BSON shapes the
+// key document can arrive as. The v2 driver decodes embedded documents into a
+// bson.D, where the v1 driver produced a bson.M; a detection that only handled
+// one of them silently stopped recognising the existing text index after the
+// driver migration, so both are covered here.
+func TestIndexKeyIsText(t *testing.T) {
+	cases := []struct {
+		name string
+		key  any
+		want bool
+	}{
+		{"bson.D with _fts (v2 shape)",
+			bson.D{{Key: "_fts", Value: "text"}, {Key: "_ftsx", Value: 1}}, true},
+		{"bson.M with _fts (v1 shape)",
+			bson.M{"_fts": "text", "_ftsx": 1}, true},
+		{"bson.D without _fts", bson.D{{Key: "rssTitle", Value: "text"}}, false},
+		{"bson.M without _fts", bson.M{"rssTitle": "text"}, false},
+		{"nil key", nil, false},
+		{"unexpected type", "text", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := indexKeyIsText(tc.key); got != tc.want {
+				t.Errorf("indexKeyIsText(%v) = %v, want %v", tc.key, got, tc.want)
+			}
+		})
 	}
 }
