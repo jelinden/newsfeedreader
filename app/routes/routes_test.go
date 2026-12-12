@@ -63,3 +63,20 @@ func TestParsePage(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstForwardedFor(t *testing.T) {
+	cases := map[string]string{
+		"":                             "",
+		"203.0.113.7":                  "203.0.113.7",
+		" 203.0.113.7 , 198.51.100.1 ": "203.0.113.7",
+		"192.0.2.1, 203.0.113.9":       "192.0.2.1",
+		"garbage, 203.0.113.5":         "203.0.113.5",
+		"not-an-ip":                    "",
+		"2001:db8::1, 192.0.2.2":       "2001:db8::1",
+	}
+	for in, want := range cases {
+		if got := firstForwardedFor(in); got != want {
+			t.Errorf("firstForwardedFor(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
